@@ -12,12 +12,14 @@ from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 import requests
+from openai import APIError
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.scout import github_scout as scout
+from src.use_cases import generate_use_cases
 
 
 def clean_text(value, limit=200):
@@ -129,7 +131,13 @@ HTML = r"""<!doctype html>
     .topics input { width:auto; }
     button { border:0; border-radius:8px; padding:10px 13px; cursor:pointer; font-weight:750; }
     .primary { width:100%; margin-top:18px; background:var(--blue); color:white; }
+    .primary:disabled { cursor:wait; opacity:.8; }
+    .spinner { display:inline-block; width:14px; height:14px; margin-right:8px; vertical-align:-2px; border:2px solid rgba(255,255,255,.4); border-top-color:white; border-radius:50%; animation:spin .8s linear infinite; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+    @media (prefers-reduced-motion:reduce) { .spinner { animation:none; } }
     .secondary { background:var(--blue2); color:var(--blue); }
+    .secondary:disabled { cursor:default; opacity:.8; }
+    .secondary .spinner { border-color:rgba(49,87,213,.25); border-top-color:var(--blue); }
     .toolbar { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; }
     .count { color:var(--muted); font-size:13px; }
     .candidates { display:grid; gap:10px; }
@@ -145,12 +153,13 @@ HTML = r"""<!doctype html>
     .idea a { color:var(--blue); text-decoration:none; } .idea p { line-height:1.5; font-size:14px; }
     .idea ul { color:var(--muted); font-size:13px; line-height:1.6; }
     .error { color:#b42318; background:#fff4f2; border:1px solid #fecdca; padding:10px; border-radius:8px; }
+    .notice { color:var(--muted); font-size:13px; line-height:1.5; }
     [hidden] { display:none !important; }
     @media (max-width:800px) { main { grid-template-columns:1fr; padding:16px; } header { padding:16px; } .controls { position:static; } }
   </style>
 </head>
 <body>
-  <header><h1>Repo Pulse R&D Agent</h1><div class="status" id="status">Ready</div></header>
+  <header><h1>Repo Pulse R&D Agent</h1><div class="status" id="status" role="status" aria-live="polite">Ready</div></header>
   <main>
     <aside class="panel controls">
       <h2>Discovery options</h2>
@@ -168,13 +177,18 @@ HTML = r"""<!doctype html>
       <label for="difficulty">Difficulty</label><select id="difficulty"><option>Beginner</option><option selected>Intermediate</option><option>Advanced</option></select>
       <label for="duration">Project duration</label><select id="duration"><option>1 week</option><option selected>1-2 weeks</option><option>2-4 weeks</option></select>
       <label><input id="markSeen" type="checkbox" style="width:auto"> Mark returned repositories as seen</label>
-      <button class="primary" id="scan">Discover repositories</button>
+      <button class="primary" id="scan"><span class="spinner" id="scanSpinner" aria-hidden="true" hidden></span><span id="scanLabel">Discover repositories</span></button>
     </aside>
     <section>
-      <div class="toolbar"><h2>Repository candidates</h2><button class="secondary" id="generate" disabled>Generate R&D ideas</button></div>
+      <div class="toolbar"><h2>1. Discover and select repositories</h2><button class="secondary" id="generate" disabled>Generate R&D ideas</button></div>
       <div id="error" class="error" hidden></div>
       <div class="count" id="count">Choose options and discover repositories.</div>
       <div class="candidates" id="candidates"></div>
+      <section id="useCaseSection">
+        <div class="toolbar" style="margin-top:24px"><h2>2. Combine repositories into use cases</h2><button class="secondary" id="generateUseCases" disabled><span class="spinner" id="useCasesSpinner" aria-hidden="true" hidden></span><span id="useCasesLabel">Generate combined use cases</span></button></div>
+        <p class="notice">Select 2–20 repositories above. This sends their public names, descriptions, languages and topics, plus your selected options, to OpenAI using gpt-4o-mini. API charges may apply. Repository capabilities and compatibility must be verified.</p>
+        <div class="ideas" id="useCases" aria-live="polite"></div>
+      </section>
       <section id="ideasSection" hidden>
         <div class="toolbar" style="margin-top:24px"><h2>Ranked R&D ideas</h2><div><button class="secondary" id="saveDraft">Save reviewed draft</button> <button class="secondary" id="export">Export Markdown</button></div></div>
         <div class="ideas" id="ideas"></div>
@@ -198,6 +212,9 @@ HTML = r"""<!doctype html>
 
     $("scan").addEventListener("click", async () => {
       $("error").hidden = true; $("status").textContent = "Scanning...";
+      $("scan").disabled = true;
+      $("scanSpinner").hidden = false;
+      $("scanLabel").textContent = "Discovering repositories...";
       try {
         const topics = [...document.querySelectorAll('input[name="topic"]:checked')].map(item => item.value);
         if (!topics.length) throw new Error("Select at least one topic.");
@@ -210,27 +227,80 @@ HTML = r"""<!doctype html>
         $("status").textContent = `${repositories.length} candidates`;
       } catch (error) {
         $("error").textContent = error.message; $("error").hidden = false; $("status").textContent = "Scan failed";
+      } finally {
+        $("scan").disabled = false;
+        $("scanSpinner").hidden = true;
+        $("scanLabel").textContent = "Discover repositories";
       }
     });
 
     function renderCandidates() {
       const host = $("candidates"); host.innerHTML = "";
+      $("useCases").replaceChildren();
+      $("ideasSection").hidden = true;
       $("count").textContent = repositories.length ? `${repositories.length} repositories found` : "No new repositories found.";
       $("generate").disabled = repositories.length === 0;
+      $("generateUseCases").disabled = repositories.length < 2;
       repositories.forEach(repo => {
         const card = document.createElement("div"); card.className = "card";
-        card.innerHTML = `<input type="checkbox" class="repo-select" value="${repo.id}" checked>
-          <div><h3><a href="${repo.html_url}" target="_blank" rel="noreferrer">${repo.full_name}</a></h3>
+        card.innerHTML = `<input type="checkbox" class="repo-select" value="${Number(repo.id)}" checked>
+          <div><h3><a href="${escapeHtml(repo.html_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(repo.full_name)}</a></h3>
           <p>${repo.description ? escapeHtml(repo.description) : "No description provided."}</p>
-          <div class="meta"><span>${repo.language || "Unknown language"}</span><span>${repo.stars} stars</span></div></div>
-          <div class="velocity"><strong>${repo.stars_per_day}</strong><span>stars/day</span></div>`;
-        const checkbox = card.querySelector("input"); checkbox.addEventListener("change", () => card.classList.toggle("selected", checkbox.checked));
+          <div class="meta"><span>${escapeHtml(repo.language || "Unknown language")}</span><span>${escapeHtml(String(repo.stars))} stars</span></div></div>
+          <div class="velocity"><strong>${escapeHtml(String(repo.stars_per_day))}</strong><span>stars/day</span></div>`;
+        const checkbox = card.querySelector("input"); checkbox.addEventListener("change", () => {
+          card.classList.toggle("selected", checkbox.checked);
+          $("useCases").replaceChildren();
+        });
         card.classList.add("selected"); host.appendChild(card);
       });
       $("generate").disabled = repositories.length === 0;
     }
 
     function escapeHtml(value) { const span = document.createElement("span"); span.textContent = value; return span.innerHTML; }
+
+    $("generateUseCases").addEventListener("click", async () => {
+      const ids = new Set([...document.querySelectorAll(".repo-select:checked")].map(item => Number(item.value)));
+      const selected = repositories.filter(repo => ids.has(repo.id));
+      if (selected.length < 2 || selected.length > 20) {
+        $("error").textContent = "Select between 2 and 20 repositories."; $("error").hidden = false; return;
+      }
+      $("error").hidden = true;
+      $("useCases").replaceChildren();
+      $("generateUseCases").disabled = true;
+      $("useCasesSpinner").hidden = false;
+      $("useCasesLabel").textContent = "Generating use cases...";
+      $("status").textContent = "Generating combined use cases...";
+      try {
+        const payload = await request("/api/use-cases", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({
+          candidates:selected, goal:$("goal").value, difficulty:$("difficulty").value, duration:$("duration").value
+        })});
+        const currentIds = [...document.querySelectorAll(".repo-select:checked")].map(item => Number(item.value));
+        if (currentIds.length !== ids.size || currentIds.some(id => !ids.has(id))) {
+          $("status").textContent = "Selection changed; generate use cases again.";
+          return;
+        }
+        if (!payload.use_cases.length) {
+          $("useCases").textContent = "The available metadata did not support a plausible combination. Try different repositories.";
+        } else {
+          $("useCases").innerHTML = payload.use_cases.map(useCase => `<article class="idea">
+            <h3>${escapeHtml(useCase.title)}</h3>
+            <p><strong>Problem:</strong> ${escapeHtml(useCase.problem)}</p>
+            <p><strong>How they work together:</strong> ${escapeHtml(useCase.workflow)}</p>
+            <ul>${useCase.repositories.map(repo => `<li><a href="https://github.com/${encodeURI(repo.repository)}" target="_blank" rel="noopener noreferrer">${escapeHtml(repo.repository)}</a>: ${escapeHtml(repo.role)}</li>`).join("")}</ul>
+            <p><strong>Prototype:</strong> ${escapeHtml(useCase.prototype)}</p>
+            <p><strong>Assumptions and risks:</strong> ${escapeHtml(useCase.assumptions_and_risks)}</p>
+          </article>`).join("");
+        }
+        $("status").textContent = `${payload.use_cases.length} combined use cases drafted`;
+      } catch (error) {
+        $("error").textContent = error.message; $("error").hidden = false; $("status").textContent = "Use-case generation failed";
+      } finally {
+        $("generateUseCases").disabled = repositories.length < 2;
+        $("useCasesSpinner").hidden = true;
+        $("useCasesLabel").textContent = "Generate combined use cases";
+      }
+    });
 
     $("generate").addEventListener("click", async () => {
       const ids = new Set([...document.querySelectorAll(".repo-select:checked")].map(item => Number(item.value)));
@@ -330,6 +400,8 @@ class AgentHandler(BaseHTTPRequestHandler):
                 self.handle_scan(payload)
             elif path == "/api/ideas":
                 self.handle_ideas(payload)
+            elif path == "/api/use-cases":
+                self.handle_use_cases(payload)
             elif path == "/api/save-draft":
                 self.handle_save_draft(payload)
             else:
@@ -388,6 +460,25 @@ class AgentHandler(BaseHTTPRequestHandler):
             "ideas": ideas,
             "generated_at": generated_at,
         })
+
+    def handle_use_cases(self, payload):
+        if self.headers.get_content_type() != "application/json":
+            raise ValueError("Content-Type must be application/json.")
+        origin = self.headers.get("Origin")
+        if origin and origin != f"http://{self.headers.get('Host')}":
+            self.send_json(403, {"error": "Cross-origin requests are not allowed."})
+            return
+        load_dotenv(ROOT / ".env")
+        try:
+            use_cases = generate_use_cases(
+                payload.get("candidates"), os.getenv("OPENAI_API_KEY"),
+                payload.get("goal"), payload.get("difficulty"), payload.get("duration"),
+            )
+        except APIError as exc:
+            print(f"OpenAI use-case generation failed: {type(exc).__name__}", file=sys.stderr)
+            self.send_json(502, {"error": "OpenAI request failed. Check your API key, model access, and quota."})
+            return
+        self.send_json(200, {"use_cases": use_cases})
 
     def handle_save_draft(self, payload):
         candidates = payload.get("candidates")

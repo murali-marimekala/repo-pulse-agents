@@ -33,7 +33,7 @@ class ScoutTests(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(get.call_count, 4)
         self.assertEqual(get.call_args_list[0].kwargs["headers"]["Authorization"], "Bearer " + "example")
-        self.assertEqual(get.call_args_list[0].kwargs["params"]["q"], "topic:ai created:>2026-01-01 created:<2026-01-08")
+        self.assertEqual(get.call_args_list[0].kwargs["params"]["q"], "topic:ai created:2026-01-02..2026-01-07")
 
     def test_ranking_and_seen_ids(self):
         result = scout.candidates([repo(1, 10, "2026-01-01T00:00:00Z"), repo(2, 8), repo(3, 100)], {3}, date(2026, 1, 7))
