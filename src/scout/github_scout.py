@@ -40,7 +40,7 @@ def search(token, since, as_of, topics=None):
             SEARCH_URL,
             headers=headers,
             params={
-                "q": f"topic:{topic} created:>{since.isoformat()} created:<{(as_of + timedelta(days=1)).isoformat()}",
+                "q": f"topic:{topic} created:{(since + timedelta(days=1)).isoformat()}..{as_of.isoformat()}",
                 "sort": "stars",
                 "order": "desc",
                 "per_page": 100,

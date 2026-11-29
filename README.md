@@ -9,9 +9,10 @@ different OpenAI models.
 ## Status and architecture
 
 **Implemented:** a deterministic GitHub Search scout, local deduplication
-state, role prompts, and an organization blueprint.
+state, a local UI with AI-assisted combined use cases, role prompts, and an
+organization blueprint.
 **Not yet implemented:** Paperclip/OpenClaw integration, scheduled execution,
-README/structure fetching and LLM analysis, weekly storage and generation,
+README/structure fetching and in-depth LLM analysis, weekly storage and generation,
 and budget enforcement. The blueprint describes the intended integration; it
 does not install or configure either platform.
 
@@ -37,6 +38,7 @@ integration. The scout itself does not call an LLM.
 
 ```text
 src/scout/github_scout.py   GitHub search and local deduplication
+src/ui_app.py               Local R&D web interface
 src/analyst/                Placeholder for analysis implementation
 src/editor/                 Placeholder for editorial implementation
 config/                     Role prompts and skills profile
@@ -44,13 +46,16 @@ data/                       Local ignored scout state
 paperclip/                  Organization and governance blueprint
 posts/                      Intended weekly radar drafts
 proposals/                  Intended R&D proposal drafts
-tests/                      Offline scout tests
+scripts/readme_agent.py     README review and maintenance agent
+tests/                      Offline tests
 ```
+
 
 ## Local setup
 
 Requires Python 3.10+ and a GitHub token authorized to search public repositories.
-For future agent execution, also provide an OpenAI API key with model access.
+The optional combined-use-case feature also requires an OpenAI API key with
+access to `gpt-4o-mini`.
 
 ```bash
 git clone https://github.com/murali-marimekala/repo-pulse-agents.git
@@ -63,8 +68,8 @@ cp .env.example .env
 
 Edit `.env` locally with your own `GITHUB_TOKEN` and `OPENAI_API_KEY`; never
 commit it. The scout loads the repository-root `.env` with `python-dotenv`.
-Existing environment variables take precedence. The OpenAI key is reserved for
-the future integration; the scout only requires the GitHub token. Fill in
+Existing environment variables take precedence. The scout only requires the
+GitHub token; combined-use-case generation uses the OpenAI key. Fill in
 `config/my_skills_and_goals.md` before using the editor.
 
 ## Run the scout
@@ -76,7 +81,7 @@ python -m unittest discover -s tests -v
 
 The script writes a JSON array to stdout and errors to stderr; a failed search
 exits nonzero without changing state. It searches each topic separately, using
-`created:>DATE` and descending star count, and merges duplicates by repository
+an inclusive GitHub creation-date range and descending star count, and merges duplicates by repository
 ID. The default window is the seven days before the current UTC date; `--since`
 is exclusive and `--as-of` is inclusive. Ranking uses current stars divided by
 repository age at the end of `--as-of` in UTC, with a one-day minimum age;
@@ -102,12 +107,23 @@ python src/ui_app.py --host 127.0.0.1 --port 8080
 
 Open `http://127.0.0.1:8080`. Choose a date window and topics, scan GitHub, select
 candidate repositories, and generate ranked 1–2 week R&D ideas. The interface
-uses the existing deterministic scout and can optionally mark returned repositories
+shows a loading indicator during discovery, uses the existing deterministic scout
+and can optionally mark returned repositories
 as seen. Exported proposals are Markdown drafts and should be reviewed before use.
 Use **Save reviewed draft** to write a timestamped file under `proposals/`; use
 **Export Markdown** to download a timestamped copy without writing to the
 repository. Saved drafts include a review checklist and must be fact-checked
 before committing or publishing.
+
+To explore combinations, select 2–20 discovered repositories and choose
+**Generate combined use cases**. A loading indicator appears while the request
+is running. This sends their public names, descriptions,
+languages and topics, along with your selected goal, difficulty and duration,
+to OpenAI (`gpt-4o-mini`); API charges may apply. The model suggests up to
+three use cases and explains each repository's proposed role and risks. It does
+not inspect READMEs or source code, so review capabilities, compatibility and
+other claims before using the suggestions. This feature does not enforce a
+budget. The existing single-repository ideas and draft export remain separate.
 
 ## Intended weekly workflow
 
@@ -125,6 +141,19 @@ their controls before scheduling:
 3. Review facts, citations, security, and sensitive information before publishing.
    Configure and independently verify the intended **$2.00/week** Paperclip
    budget guardrail; this repository does not enforce one.
+
+## README maintenance
+
+The deterministic README agent reviews required sections, documented Python
+paths, environment variables, contributor guidance, and CI configuration.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and
+[.github/workflows/tests.yml](.github/workflows/tests.yml).
+
+```bash
+python scripts/readme_agent.py --check
+python scripts/readme_agent.py --update
+python scripts/install_git_hooks.py
+```
 
 ## Security design
 
