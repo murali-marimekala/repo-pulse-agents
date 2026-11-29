@@ -28,14 +28,14 @@ def load_seen(path):
     return set(data)
 
 
-def search(token, since, as_of):
+def search(token, since, as_of, topics=None):
     headers = {
         "Accept": "application/vnd.github+json",
         "Authorization": "Bearer " + token,
         "X-GitHub-Api-Version": "2022-11-28",
     }
     results = {}
-    for topic in TOPICS:
+    for topic in topics or TOPICS:
         response = requests.get(
             SEARCH_URL,
             headers=headers,

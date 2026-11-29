@@ -94,6 +94,21 @@ production pipeline should persist its handoff before acknowledging IDs.
 Run only one state writer at a time; the local file does not provide locking.
 Do not mark unprocessed candidates as seen.
 
+## Run the R&D interface
+
+```bash
+python src/ui_app.py --host 127.0.0.1 --port 8080
+```
+
+Open `http://127.0.0.1:8080`. Choose a date window and topics, scan GitHub, select
+candidate repositories, and generate ranked 1–2 week R&D ideas. The interface
+uses the existing deterministic scout and can optionally mark returned repositories
+as seen. Exported proposals are Markdown drafts and should be reviewed before use.
+Use **Save reviewed draft** to write a timestamped file under `proposals/`; use
+**Export Markdown** to download a timestamped copy without writing to the
+repository. Saved drafts include a review checklist and must be fact-checked
+before committing or publishing.
+
 ## Intended weekly workflow
 
 Configure Paperclip and OpenClaw according to `paperclip/org-blueprint.md` and
