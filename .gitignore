@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+data/seen_repos.json
+__pycache__/
+*.py[cod]
+.venv/
+*.log
+logs/
